@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Donghua ovoz yozish</title>
+<style>
+:root{--bg:#eef3f1;--fg:#14302b;--card:#fff;--jade:#0f7b66;--red:#c8323c;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10201d;--fg:#e4efec;--card:#1a302b;--jade:#2ea58b;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+header{position:sticky;top:0;background:var(--bg);padding:8px;border-bottom:2px solid var(--jade)}
+video{width:100%;max-height:35vh;background:#000}
+label{display:block;margin:6px 0}
+main{padding:8px}
+.q{background:var(--card);padding:10px;margin-bottom:8px;border-left:4px solid transparent}
+.q.ok{border-color:var(--jade)}
+button{font:inherit;padding:10px 14px;margin:6px 6px 0 0;border:0;border-radius:6px;background:var(--jade);color:#fff}
+button.rec{background:var(--red)}
+button:disabled{opacity:.4}
+</style>
+</head>
+<body>
+<header>
+<video id="v" playsinline controls></video>
+<label>Video: <input type="file" id="fv" accept="video/*"></label>
+<label>O‘zbekcha SRT: <input type="file" id="fs" accept=".srt"></label>
+<button id="save">Ovozni yuklab olish</button> <span id="st"></span>
+</header>
+<main id="list">Avval video va SRT faylni tanlang.</main>
+<script>
+const $=id=>document.getElementById(id), v=$('v');
+let subs=[], takes={}, rec=null, mic=null, key='', db=null;
+const say=t=>$('st').textContent=t;
+const open=indexedDB.open('ovoz',1);
+open.onupgradeneeded=()=>open.result.createObjectStore('t');
+open.onsuccess=()=>db=open.result;
+const sec=t=>{const [h,m,s]=t.trim().replace(',','.').split(':');return h*3600+m*60+ +s};
+
+$('fv').onchange=e=>{const f=e.target.files[0];if(f)v.src=URL.createObjectURL(f)};
+$('fs').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const text=(await f.text()).replace(/\r/g,'').replace(/^\uFEFF/,'');
+  subs=text.split(/\n\s*\n/).map(b=>{
+    const l=b.split('\n'),i=l.findIndex(x=>x.includes('-->'));
+    if(i<0)return null;
+    const [a,z]=l[i].split('-->');
+    return {a:sec(a),z:sec(z),text:l.slice(i+1).join(' ').replace(/<[^>]*>/g,'')};
+  }).filter(Boolean);
+  key=f.name;takes={};
+  if(db){
+    const r=db.transaction('t').objectStore('t').get(key);
+    r.onsuccess=()=>{takes=r.result||{};draw()};
+  } else draw();
+};
+
+function store(){
+  try{db.transaction('t','readwrite').objectStore('t').put(takes,key)}
+  catch(e){say('Saqlanmadi, sahifani yopmang')}
+}
+
+function draw(){
+  $('list').textContent='';
+  subs.forEach((s,i)=>{
+    const d=document.createElement('div');d.className='q'+(takes[i]?' ok':'');
+    const p=document.createElement('div');p.textContent=(i+1)+'. '+s.text;
+    const b=document.createElement('button');b.textContent=takes[i]?'Qayta yozish':'Yozish';
+    b.onclick=()=>toggle(i,b);
+    const h=document.createElement('button');h.textContent='Eshitish';h.disabled=!takes[i];
+    h.onclick=()=>new Audio(URL.createObjectURL(takes[i])).play();
+    const w=document.createElement('button');w.textContent='Sahnani ko‘rish';
+    w.onclick=()=>{v.currentTime=s.a;v.muted=false;v.play();
+      v.ontimeupdate=()=>{if(v.currentTime>=s.z){v.pause();v.ontimeupdate=null}}};
+    d.append(p,b,h,w);$('list').append(d);
+  });
+  say(Object.keys(takes).length+' / '+subs.length);
+}
+
+async function toggle(i,b){
+  if(rec){if(rec.i===i)rec.stop();return}
+  try{mic=mic||await navigator.mediaDevices.getUserMedia({audio:true})}
+  catch(e){say('Mikrofonga ruxsat bering');return}
+  const parts=[];
+  rec=new MediaRecorder(mic);rec.i=i;
+  rec.ondataavailable=e=>parts.push(e.data);
+  rec.onstop=()=>{takes[i]=new Blob(parts,{type:rec.mimeType});rec=null;v.pause();store();
+    const y=scrollY;draw();scrollTo(0,y)};
+  rec.start();
+  b.textContent='To‘xtatish';b.className='rec';
+  v.ontimeupdate=null;v.muted=true;v.currentTime=subs[i].a;v.play().catch(()=>{});
+}
+
+$('save').onclick=async()=>{
+  const ids=Object.keys(takes);
+  if(!ids.length){say('Hali ovoz yozilmagan');return}
+  say('Tayyorlanmoqda...');
+  const rate=24000,end=Math.max(v.duration||0,...subs.map(s=>s.z))+5;
+  const ctx=new OfflineAudioContext(1,Math.ceil(end*rate),rate);
+  for(const i of ids){
+    const n=ctx.createBufferSource();
+    n.buffer=await ctx.decodeAudioData(await takes[i].arrayBuffer());
+    n.connect(ctx.destination);n.start(subs[i].a);
+  }
+  const x=(await ctx.startRendering()).getChannelData(0);
+  const o=new DataView(new ArrayBuffer(44+x.length*2));
+  const str=(p,s)=>[...s].forEach((c,k)=>o.setUint8(p+k,c.charCodeAt(0)));
+  str(0,'RIFF');o.setUint32(4,36+x.length*2,true);str(8,'WAVEfmt ');
+  o.setUint32(16,16,true);o.setUint16(20,1,true);o.setUint16(22,1,true);
+  o.setUint32(24,rate,true);o.setUint32(28,rate*2,true);o.setUint16(32,2,true);
+  o.setUint16(34,16,true);str(36,'data');o.setUint32(40,x.length*2,true);
+  x.forEach((s,k)=>o.setInt16(44+k*2,Math.max(-1,Math.min(1,s))*32767,true));
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([o],{type:'audio/wav'}));
+  a.download='ovoz.wav';a.click();say('ovoz.wav yuklandi');
+};
+</script>
+</body>
+</html>
